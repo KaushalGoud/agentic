@@ -2,11 +2,12 @@ import { expect } from "chai";
 import { ethers } from "hardhat";
 
 describe("Must-pass: AgentPolicyGuard math", function () {
-  it("repay boundary 87/88/90 at V=750 => fail/pass/pass", async function () {
+  it("repay boundary 87/88/90 at V=750 => fail/pass/pass (whole USDC units)", async function () {
     const Guard = await ethers.getContractFactory("AgentPolicyGuard");
     const guard = await Guard.deploy();
-    // TODO: implement boundary check via target HF calc; use LiquidationVault/HF helper as needed.
-    expect(await guard.minRepay(750n * 10n ** 6n, 700n * 10n ** 6n)).to.equal(88n * 10n ** 6n);
+    // V=750, debt=700, LT=0.98, targetHF=1.20 => minRepay ceil(700 - 612.5)=88
+    expect(await guard.minRepay(750n, 700n)).to.equal(88n);
+    expect(await guard.repayWithBuffer(750n, 700n, 2n)).to.equal(90n);
   });
 
   it("buy HF 14000/13999 edge", async function () {

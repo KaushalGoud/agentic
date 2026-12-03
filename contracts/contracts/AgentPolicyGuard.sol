@@ -19,12 +19,16 @@ contract AgentPolicyGuard {
     function canTrigger(uint256 hfBps) external pure returns (bool) { return hfBps < TRIGGER_HF_BPS; }
 
     function minRepay(uint256 collateralValue, uint256 debt) external pure returns (uint256) {
-        // ceil(debt - collateralValue*LT/targetHF), LT=0.98, targetHF=1.20 => 9800/12000
+        // minRepay = ceil(debt - collateralValue*LT/targetHF)
+        // LT=0.98, targetHF=1.20 => factor 9800/12000
         uint256 numerator = collateralValue * 9800;
         uint256 denom = 12_000;
-        uint256 rhs = (numerator + denom - 1) / denom; // ceil
-        if (debt <= rhs) return 0;
-        return debt - rhs;
+        uint256 rhsFloor = numerator / denom; // floor(collateralValue*LT/targetHF)
+        if (debt <= rhsFloor) return 0;
+        uint256 raw = debt - rhsFloor; // ceil when fractional
+        // if there was remainder, debt-rhsFloor already rounded up relative to exact subtraction
+        // exact case: numerator%denom==0 => raw is exact; fractional => raw is ceil. Correct.
+        return raw;
     }
 
     function repayWithBuffer(uint256 collateralValue, uint256 debt, uint256 buffer) external view returns (uint256) {
