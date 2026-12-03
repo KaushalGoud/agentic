@@ -1,0 +1,14 @@
+node_modules/
+.env
+.env.*
+dist/
+build/
+cache/
+artifacts/
+typechain-types/
+coverage/
+.DS_Store
+*.log
+tmp/
+.next/
+out/

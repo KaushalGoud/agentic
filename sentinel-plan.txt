@@ -1,0 +1,278 @@
+# Staked Sentinel Market — v1-lite Plan
+
+## 1) One-line idea
+**Cuts liquidation risk and tail loss for a fixed premium.**  
+Kaushal buys liquidation protection; 3 ENS-named AI guardians compete on premium/stake/reputation; the selected guardian auto-rescues the position within caps, proves all revenue/costs/actions on Hedera, and gets slashed if it fails.
+
+## 2) Why it wins
+- **Real pain**: liquidation while offline; manual response too slow.
+- **Trust**: per-policy stake bonds, onchain guardrails, deterministic slash on failure.
+- **Market**: 3 guardians quote live; Kaushal chooses; reputation events emitted from outcomes (ranking static in v1).
+- **Auditability**: quote/payment/cost/decision/action/profit/slash on HCS + HashScan.
+- **Prize fit**: Hedera Most Profitable ($7K) + Hedera Smartest DeFi ($7K) + thin ENSv2 ($5K).
+
+## 3) Locked decisions
+- **ENS**: thin identity/discovery only, Phase 6 with **kill switch** (drop if not done in 4–6 hrs). No ENS payments/execution.
+- **Payments**: HTS USDC `0.0.429274` (6 decimals) via x402 on Hedera testnet; **HBAR = gas only**.
+- **Recovery**: **Option B — repay debt** (stronger post-rescue HF, capital-efficient).
+- **Token model**: MockUSDC for vault/stake/advance accounting; real HTS USDC for premiums/x402 costs. **Separate ledger lines, never summed silently**. Slash compensation in MockUSDC escrow (disclosed v1 bond model).
+- **Advance**: insurance payout, **not a loan**, non-recoverable in v1.
+- **Policy**: buy only when healthy; one rescue max; policy ends after rescue/expiry/resolution.
+- **Pricing**: `premium = data + p * advance + capitalCharge + margin`; `p` is derived from free risk-feed `sigma7d` via the v1 heuristic below, labeled conservative (overstates hit probability vs barrier estimate `~0.32` at `b=sigma`). HBAR gas is outside the USDC P&L.
+- **Coverage rules**: min buy HF `>= 1.40`; reject any quote where `HF_buy * (1 - drop) < 1.02`; G1 covers 25%, G2 covers 27%, 30% drop is rejected.
+- **State machine**: `Pending -> Active -> Rescue/Expired/Slashed`; policy ID exists before payment; creating `Pending` requires a guardian-signed quote `{policyId, premium, expiry, nonce}`; per-guardian pending cap; reserve and bond lock when `Pending` is created by that signed quote; payment timeout unlocks both.
+- **Slash eligibility**: `flagDanger` records `inCoverage`; `slash` requires `inCoverage == true`; `clearFlag` resets the danger clock after recovery.
+- **Rescue performance**: any `executeRescue` before deadline repays `min(requiredRepay, reserve + cap)` and counts as performance; partial rescue is not a breach.
+- **Keeper**: Kaushal-side dashboard keeper calls `flagDanger`/`clearFlag`; a crash after policy expiry is no-fault; policy ends after one rescue, so a later dip is no-fault by design.
+- **Math**: integer basis-point math for HF/drop/coverage; CEIL repay, FLOOR HF; boundary tests at `1.40/1.3999`, `1.022/1.02`, and `1.10`.
+- **Keys**: guardian, verifier, and keeper accounts must be ECDSA/secp256k1 (not ED25519) for Solidity `ecrecover` quote verification.
+- **Scope cut order**: ENS → 3rd guardian complexity → dashboard polish. **Never cut**: happy path, rejection, slash/failure, real P&L proof.
+
+## 4) Canonical example (Kaushal)
+
+### Setup
+- Collateral: `1000 USDC`
+- Debt: `700 USDC`
+- Liquidation threshold (LT): `0.98`
+- `HF = (collateral * LT) / debt = (1000 * 0.98) / 700 = 1.40`
+- Mock vault liquidation penalty: `10%` of debt (seized/loss proxy = `70 USDC` at liquidation).
+- Trigger drop: `1 - 1.10 / 1.40 = ~21.4%`.
+- Liquidation drop: `1 - 1.0 / 1.40 = ~28.6%`.
+- 25% drop gives HF `1.05`; 30% drop gives HF `0.98` and is already liquidatable.
+- Rules: buy only `HF >= 1.40`; reject quote if `HF_buy * (1 - drop) < 1.02`; trigger `HF < 1.10`; target `HF >= 1.20`; coverage G1 `25%`, G2 `27%`; 7-day term; one rescue per policy.
+- Oracle max age: `15s`; demo oracle updates every `5s` during demo window only (relay/HBAR limits); measure in spike.
+
+### Repay formula (contract rule)
+- `minRepay = ceil(debt - (collateralValue * LT) / targetHF)`
+- `repay = minRepay + safetyBuffer`
+- G1 25% drop, `V = 750`: `minRepay = ceil(700 - (750*0.98)/1.2) = 88`; `repay = 90`.
+- **Unit test boundary**: `87` repay must fail target HF check; `88` meets minimum; `90` passes with buffer. HF values: `1.199 / 1.201 / 1.205`.
+- G2 27% drop, `V = 730`: `minRepay = ceil(700 - (730*0.98)/1.2) = 104`; `repay = 106`; gap `106 - 60 reserve = 46 <= cap 60`.
+- G2 30% drop, `V = 700`: HF `0.98` liquidatable; `minRepay = 129`; `repay = 131`; gap `71 > cap 60`; reject.
+- Cap rule: `cap >= minRepay + buffer - reserve`; do **not** add buffer twice because `repay` already includes it. G1: `88 + 2 - 60 = 30 <= 35`; G2: `104 + 2 - 60 = 46 <= 60`.
+- Bond rule: `bond >= premium`.
+- Integer math: HF/drop/coverage in basis points; `HF` floor, `repay` ceil; quote-validity comparison is inclusive at `1.02` (`10200 bps`).
+
+### A. Buy protection (healthy)
+- Kaushal locks `60 USDC` safety reserve (stress-sized).
+- Deterministic quote inputs (published in UI/HCS): purchase HF, stress drop, required repay, reserve gap, advance needed, data/analysis cost, gas buffer, stake risk, margin, reputation, coverage, deadline.
+- Free risk-feed publishes `sigma7d`; quote engine derives `triggerDrop = 1 - triggerHF / buyHF` and `p = clamp(0.5 * sigma7d / triggerDrop, 0.05, 0.95)`. This is a conservative v1 heuristic: it overstates hit probability vs a barrier estimate `~0.32` at `b=sigma`; production uses a fuller barrier/vol model.
+- Pricing formula: `premium = data + p * advance + capitalCharge + margin`; HBAR gas is excluded from the USDC P&L.
+  - Demo `sigma7d = 21.4%`, `triggerDrop = 21.4%` -> `p = 0.5`.
+  - G1: `data 9 + p 0.5 * advance 30 + capitalCharge 8 + margin 9 = 41`.
+  - G2: `data 9 + p 0.5 * advance 46 + capitalCharge 8 + margin 9 = 49`.
+  - G3: invalid quote, no usable advance cap.
+- Premium is priced for probability, not certainty. G1 premium `41` on debt `700` is `5.86%` for 7 days; user-side EV is positive only when crash probability `> 58.6%` against the `70` liquidation-loss proxy. If `sigma7d` changes, quotes change.
+
+| Guardian | Premium (HTS) | Per-policy bond lock (Mock) | Rep | Advance cap | Deadline | Coverage | Status |
+|---|---:|---:|---:|---:|---:|---|
+| guardian1.sentinel.eth | 41 | 55 (35+20) | 98 | 35 | 60s | 25% drop | Eligible; `55 >= 41` |
+| guardian2.sentinel.eth | 49 | 80 (60+20) | 97 | 60 | 30s | 27% drop | Eligible; `80 >= 49` |
+| guardian3.sentinel.eth | 26 | 20 (0+20) | 90 | 0 | 60s | 25% drop | **Rejected: cap 0 and bond 20 < premium 26** |
+
+- Kaushal picks Guardian 1. Guardian signs quote `{policyId, premium, expiry, nonce}`. Kaushal submits the signed quote to create `Pending`; registry verifies guardian signature, quote expiry, single-use nonce, and `MAX_PENDING_PER_GUARDIAN = 2`. Reserve `60` and bond `55` lock only after a valid signed quote.
+- **External non-builder payer** pays `41 HTS USDC` after `Pending` exists.
+- If no HTS payment with consensus timestamp `<= pendingDeadline` exists, both unlock and the policy expires.
+- Activation uses the HTS consensus timestamp: payment at or before the pending deadline is accepted even if verified later. Payment after the deadline does not activate; the backend emits a `REFUND` event.
+- Premium activation requires `policyId` in the HTS transfer memo.
+- Backend verifies token `0.0.429274`, amount `41`, receiver, and single-use txId via Mirror Node; **Mirror Node verifier is trusted in v1**.
+- Only an allowlisted verifier address may call `activatePolicy(htsTxId, policyId)`.
+- G2 `30s` deadline is a target; validate end-to-end testnet latency or raise to `90s` if Mirror Node lag makes `30s` unsafe. Oracle updater runs only in demo window; fund HBAR and watch relay limits.
+
+### B. Crash (25% drop)
+- Collateral value `750 USDC`.
+- `HF = (750 * 0.98) / 700 = 1.05` — below trigger `1.10`, rescue allowed.
+- Coverage check: 25% drop <= G1 25% boundary; gap `30 <= cap 35`.
+- Quoting used free/cached data; paid `5 + 4` is bought only after Kaushal selects the guardian. Losing bids spend nothing.
+
+### C. Rescue (repay debt)
+- Required repay `90`: Kaushal reserve `60` + Guardian advance `30`.
+- New debt: `700 - 90 = 610`.
+- New HF: `(750 * 0.98) / 610 = 735 / 610 = 1.205` — above target `1.20`.
+- Policy ends after successful rescue. Unused reserve rules apply.
+- If price falls further after flagging, `executeRescue` repays `min(requiredRepay, reserve + advanceCap)`; this partial rescue counts as performance, not breach, even if target HF is not restored.
+- Partial-rescue test: flag at 22% drop, price falls to 26%; required repay `98`, `reserve + cap = 95`, `executeRescue` pays `95`; no slash. If no successful `executeRescue` by deadline, slash.
+
+### D. Money trail (separate ledgers — never sum silently)
+
+**Real HTS USDC (Most Profitable proof)**
+| Item | Amount | Direction |
+|---|---:|---|
+| Premium received | +41 USDC | External payer -> Guardian |
+| Data cost | -5 USDC | Guardian -> risk-feed (x402) |
+| Analysis cost | -4 USDC | Guardian -> risk-analyst (x402) |
+| **Real HTS net** | **+32 USDC** | Headline real figure |
+
+**MockUSDC vault/stake accounting (disclosed separately)**
+| Item | Amount | Direction |
+|---|---:|---|
+| Kaushal reserve used | 60 | Reserve -> vault debt repay |
+| Guardian advance deployed | 30 | Stake escrow -> vault debt repay |
+| Total debt repaid | 90 |  |
+| Guardian risk capital deployed | 30 | Insurance advance, non-recoverable |
+
+**User economics (dashboard comparison)**
+- Premium paid: `41 USDC`.
+- Estimated liquidation loss avoided: `~70 USDC` (10% penalty proxy).
+- Net user benefit: `~29 USDC` + position saved.
+- Positive EV threshold: crash probability `> 58.6%` against `70` loss.
+
+**Guardian economics (honest)**
+- Real HTS net: `+32`.
+- Mock advance deployed: `30` (non-recoverable).
+- Economic result, shown separately: `32 - 30 = +2`.
+- No-crash job: `41 - 9 = +32` real HTS; no mock advance.
+- Tail case if execution uses full cap: `35 + 9 = 44` exposure vs `41` premium = `-3`; disclosed, offset by multi-job portfolio.
+- No blended real/mock dollar profit in the headline.
+- HBAR gas is paid separately and excluded from the USDC P&L.
+
+**Protected vs unprotected twin**
+- After the rescue, push the market to a 30% total drop.
+- Protected position: `700 collateral * 0.98 / 610 debt = 1.1246`, floor `1.12` HF, safe.
+- Unprotected twin: `700 collateral * 0.98 / 700 debt = 0.98` HF, liquidated, about `70` lost.
+- Do **not** claim the premium is `0.7%` of debt by scaling debt only. If the whole position is scaled ×10, premium is `410`, debt `7000`, and the ratio is still `5.86%`.
+
+## 5) Policy & guard rules
+- **Min buy HF**: `>= 1.40`.
+- **Quote validity**: reject if `HF_buy * (1 - drop) < 1.02`.
+- **Trigger HF**: `< 1.10` (and above liquidation).
+- **Target HF**: `>= 1.20` after rescue.
+- **Coverage**: G1 up to 25% price drop; G2 up to 27%; 30% drop rejected because HF `< 1.0`.
+- **One rescue per policy**; policy ends on rescue/expiry/slash resolution.
+- **Policy term**: 7 days (configurable). Monitoring included in premium.
+- **Reserve**: locked at purchase. Unused reserve unlocks to Kaushal on expiry, successful rescue settlement, or slash resolution as applicable. Used reserve remains in position.
+- **Advance**: reserve first, then guardian advance. Advance non-recoverable. Advance reduces available locked stake.
+- **Stake per policy**: lock `advanceCap + penaltyBuffer` on acceptance (G1: `55`, G2: `80`). Not full global stake. No double-use. Re-top-up required before quoting again if below threshold.
+- **State machine**: `Pending -> Active -> Rescue/Expired/Slashed`. Policy ID exists at `Pending`; `createPending` requires guardian-signed quote `{policyId, premium, expiry, nonce}`; verify signature, quote expiry, single-use nonce, and `MAX_PENDING_PER_GUARDIAN = 2`; reserve and bond lock only after valid quote; `pendingDeadline = min(quote.expiry, createdAt + pendingTimeout)`; no HTS payment with consensus timestamp `<= pendingDeadline` unlocks both and expires the policy.
+- **Premium activation**: policy activates only after verified HTS USDC premium txId; `policyId` must be in memo; token, amount, receiver, and txId single-use verified via trusted Mirror Node verifier; only an allowlisted verifier address may call `activatePolicy`. Activation accepts HTS consensus timestamp `<= pendingDeadline` even if verified later. If consensus timestamp `> pendingDeadline`, `activatePolicy` reverts; the verifier/backend emits a `REFUND` HCS event and the guardian must refund manually in v1.
+- **`flagDanger(policyId)`**: permissionless; requires active policy, fresh oracle, `HF < 1.10`, and **no active flag**; reverts after policy expiry; records `dropFromPurchase` plus `inCoverage = (dropFromPurchase <= coverage)`; stamps `dangerAt` and `deadline = dangerAt + guardianDeadline`. Coverage is frozen at flag time; later price moves do not change `inCoverage`. An existing flag raised before expiry still resolves after expiry. Calling `flagDanger` again before `clearFlag` reverts.
+- **Keeper**: `sentinel-keeper` is a Kaushal-side watcher in the dashboard stack; it calls `flagDanger` when `HF < 1.10` and `clearFlag` after recovery. Demo shows the keeper call.
+- **`executeRescue`**: only guardian may call; requires active policy and fresh oracle; `HF < 1.10`. If no flag is active, the only time limit is policy expiry. If a flag is active, `now <= deadline` also applies. Repays `min(requiredRepay, reserve + advanceCap)`; partial rescue counts as performance. On success: clears any active flag, policy ends (one rescue max, later dip no-fault), unused bond portion (`lockedBond - advanceUsed`) returns to guardian free stake, unused reserve returns to Kaushal.
+- **`slash(policyId)`**: requires `now > deadline`, no successful `executeRescue` before deadline, `HF` still `< 1.10` on a fresh oracle, and `inCoverage == true`. Out-of-coverage flags are **not** slashable. A revert does not clear state; `slash` is revert-only.
+- **`clearFlag(policyId)`**: permissionless; requires fresh oracle and `HF >= 1.10`; resets `dangerAt`, `deadline`, and `inCoverage`. If price recovers, keeper/guardian/dashboard must call this; a later dip starts a new danger window.
+- **Post-rescue**: policy ends after one rescue. Later price dips are no-fault by design; Kaushal would need a new policy.
+- **Oracle staleness**: `maxOracleAge = 15s` (shorter than G2 `30s` and G1 `60s`); demo oracle updates every `5s`. Guard rejects rescue and slash on stale oracle.
+- **Self-dealing guard**: no rescue unless `HF < triggerHF`; no repay above cap/target rules.
+- **Deadline validation**: G2 `30s` only if testnet end-to-end proves safe; otherwise use `90s`. No payment sits on the rescue path because premium activation completes before the crash.
+- **Integer math**: HF/drop/coverage in basis points; `HF` floor, `repay` ceil; quote validity uses `hfAfterBps >= 10200`; trigger uses `hfBps < 11000`; buy uses `hfBps >= 14000`.
+- **Liquidation race**: no rescue-window pause. Trigger `1.10` sits above liquidation `1.0`, so guardian acts first. If a liquidator calls at HF `< 1.0` before rescue, guardian is in breach only if the deadline had already passed. v1 mock has no external liquidator; dashboard uses protected vs unprotected twin.
+- **Onchain final authority**: `AgentPolicyGuard`/`GuardianRegistry` enforce all money/safety rules. TS/LLM never decide money.
+
+## 6) Failure matrix
+
+| Case | Condition | Action | Slash | Compensation |
+|---|---|---|---|---|
+| Oracle stale | Oracle age > `15s` | No rescue/slash | No | None |
+| Guardian missed deadline | `inCoverage == true`, `HF < 1.10`, deadline passed, no successful `executeRescue`, HF still `< 1.10` on fresh oracle | Anyone calls `slash(policyId)` | Yes | `advanceCap+penaltyBuffer` to Kaushal (MockUSDC escrow) |
+| Partial rescue | `executeRescue` before deadline; required repay > reserve + cap | Repay `min(requiredRepay, reserve+cap)`; performance, no slash | No | Position may remain below target |
+| Crash after expiry | Policy expired before `flagDanger` | `flagDanger` reverts; no-fault | No | None |
+| Out of coverage at flag | `dropFromPurchase > coverage`; `inCoverage == false` | No slash; policy resolves no-fault | No | None |
+| Price recovered by deadline | `HF >= 1.10` at slash check | `slash` reverts; flag remains until `clearFlag` | No | None |
+| Recovered, then dips again | `clearFlag` called at `HF >= 1.10`; new `flagDanger` sets new deadline | Old deadline cannot slash; new window applies | No | None |
+| Payment timeout | No HTS payment with consensus timestamp `<= pendingDeadline` | Unlock reserve and bond; expire policy | No | None |
+| Paid after expiry | HTS consensus timestamp > `pendingDeadline` | No activation; emit `REFUND` | No | Manual refund in v1 |
+| Forged quote | Bad guardian signature | `createPending` reverts | No | None |
+| Expired quote / reused nonce | Quote expiry passed or nonce consumed | `createPending` reverts | No | None |
+| Pending cap exceeded | Guardian pending count >= `2` | `createPending` reverts | No | None |
+| Unauthorized activation | Caller not allowlisted verifier | `activatePolicy` reverts | No | None |
+| Gap > cap at trigger | Required repay > `reserve+cap`; in coverage | Capped rescue if `executeRescue` succeeds by deadline; no successful call = breach | No if capped rescue succeeds | Position may remain below target |
+| 30% drop G2 | `HF = 0.98`, liquidatable; out of coverage | Quote rejected; no policy | No | None |
+| Liquidator wins race | Liquidator at HF `< 1.0` before valid rescue | v1 mock has no external liquidator; prod: breach only if deadline passed | No if before deadline | None |
+| Legit rescue reverted | Guard/protocol revert, retry window open | Retry until deadline | No if resolved | Slash only if deadline missed |
+| Unsafe action | HF not under trigger, cap exceeded, bad target, stale oracle | Onchain revert | No | None |
+| Unprofitable job | Competing quote caps revenue at `12` vs required margin `14` (`data 5 + analysis 4 + gas/monitoring 5`); expected profit `-2` | Reject before acceptance | No | None; no spend |
+| Bond below premium | `bond < premium` | Quote invalid response | No | None |
+| Reused HTS txId | txId already consumed | Activation reverts | No | None |
+
+**Slash economics (v1, deterministic)**:
+- Per-policy bond lock: `advanceCap + penaltyBuffer` (G1 `35 + 20 = 55` MockUSDC).
+- If guardian breaches: slash `55` to Kaushal/escrow. Guardian keeps premium but loses bond.
+- Skipping gives `+41` real premium and `-55` notional bond = `-14` if bond has real value. In v1 the bond is notional, so this deterrent is **not real-money recourse**.
+- Premium refund is not enforceable onchain; v1 slash only forfeits the MockUSDC bond.
+- No onchain liquidation-loss oracle math in v1; fixed deterministic rule disclosed.
+
+## 7) Architecture
+```txt
+agentic/
+  contracts/
+    MockUSDC.sol
+    PriceOracle.sol
+    LiquidationVault.sol      # collateral, debt, HF, repayDebt, liquidation penalty; no pause; twin demo state
+    AgentPolicyGuard.sol      # bps HF/coverage, cap rule, 15s oracle, partial-rescue performance, self-dealing/race checks
+    GuardianRegistry.sol      # Pending/Active states, signed quote, pending cap, pendingTimeout, allowlisted verifier, activatePolicy, REFUND event, flagDanger/inCoverage, clearFlag, slash, reputation events
+  agent/src/
+    policy.ts                 # bps quote/profit/risk engine; derives p from free sigma7d
+    market.ts                 # quote collection, ranking, Kaushal selection
+    buyer.ts                  # x402 HTS USDC payments
+    executor.ts               # Hedera tx, guard calls
+    keeper.ts                 # Kaushal-side flagDanger/clearFlag watcher
+    ledger.ts                 # HCS event publisher (separate real/mock lines, REFUND)
+    identity.ts               # ENS resolve + optional HCS-14/ERC-8004
+  services/
+    risk-feed/                # free sigma7d for quoting; x402 paid depth on selection
+    risk-analyst/             # x402 paid endpoint; free/cached for quotes
+  web/                        # Kaushal-first dashboard
+  scripts/                    # deploy, setup, demo scenarios
+  docs/ai-usage.md
+  README.md
+```
+
+## 8) Build phases (with cut order)
+- **Phase 0 — Setup**: repo, TS/Hardhat, env, git, AI attribution scaffold.
+- **Phase 0.5 — x402 spike (gate)**: 1–2 hr. Confirm `@x402/hedera` settles HTS USDC on Hedera testnet. Verify 402->pay->settle->receipt. Create guardian/verifier/keeper as ECDSA accounts and verify signed-quote `ecrecover` on Hedera EVM. Measure Mirror Node lag and decide G2 `30s` vs `90s`. Measure oracle update cadence, relay rate limits, and HBAR burn; run updater only in demo window. Fallback: thin 402 flow with HTS transfer + Mirror Node receipt verification. Do not proceed deep into Phase 2 without this.
+- **Phase 1 — Contracts**: vault/oracle/guard/registry. Tier tests:
+  - **Must pass**: repay boundary `87/88/90`, buy HF `14000/13999`, trigger edge `11000/10999`, cap uses `minRepay`, partial rescue `95=min(98,60+35)`, slash timing, out-of-coverage slash reverts, `clearFlag` + new dip, stale oracle `>15s`, forged/ED25519-incompatible quote fails, bond invariant.
+  - **Should pass**: pending timeout unlock, payment at vs after deadline (`REFUND`), txId single-use, pending cap `MAX_PENDING_PER_GUARDIAN=2`, duplicate `flagDanger`.
+  - **Smoke only**: unauthorized activation, flag-after-expiry variants, reserve/bond return paths after rescue.
+- **Phase 2 — x402 services**: risk-feed publishes free `sigma7d` and paid depth; risk-analyst paid. 402 challenge, settlement, receipts. Paid `5 + 4` only after selection; losing bids spend nothing.
+- **Phase 3 — Agent market**: deterministic quotes, derives `p` from `sigma7d`, ranking, Kaushal selection, keeper, executor, rejection path, policy activation via HTS txId and memo `policyId`.
+- **Phase 4 — HCS + dashboard**: event schema, Mirror Node reads, HashScan links, money-trail screen, protected vs unprotected twin at 30% total drop, failure/rejection screen, `sigma7d`/`p` display, keeper `flagDanger` call, 5-job portfolio P&L (4 paid policies + 1 rejected). Payer must hold at least `164 HTS USDC`; verify before demo.
+- **Phase 5 — Demo polish**: 2–4 min video, happy+reject+slash, multi-job P&L ledger (2 no-crash, 1 rescue, 1 rejected, 1 slashed), README/economic model/AI usage.
+- **Phase 6 — Thin ENS (kill switch)**: Sepolia names/subnames, `agent-context`, `agent-endpoint[mcp|a2a|web]`, Hedera account, payment prefs, reputation link; live UI resolve.
+
+**Cut order if time slips**: ENS → 3rd guardian complexity → dashboard polish. **Never cut**: happy path, rejection, slash/failure, real P&L proof.
+
+## 9) Acceptance criteria
+- External non-builder payer HashScan tx visible; account noted in README.
+- HCS topic has ordered events: quote, payment, costs, decision, action, profit/slash/REFUND; real HTS and mock lines separated.
+- Onchain guard reverts unsafe/over-cap/stale/self-dealing actions.
+- Dashboard shows: Kaushal paid `41`, reserve used `60`, guardian advanced `30`, HF before/after, real HTS net `32`, mock risk capital `30`, liquidation-loss comparison, receipts.
+- Dashboard shows protected vs unprotected twin at 30% total drop: protected HF `1.12` safe; unprotected HF `0.98` liquidated, `~70` lost.
+- Risk-feed shows `sigma7d`; quote shows derived `p`; changing `sigma7d` changes the quote.
+- All guardian/verifier/keeper accounts are ECDSA/secp256k1; guardian-signed quote verifies on Hedera EVM via `ecrecover`; forged/expired/reused-nonce/ED25519-incompatible quote rejected; pending cap rejected at 3rd pending policy.
+- Rejection path shown with real numbers: G3 invalid (cap `0`, bond `20 < 26`) and economic rejection: competing quote caps revenue at `12` vs required margin `14`, profit `-2` (no spend).
+- Slash path shown with funded per-policy stake escrow and notional-bond caveat.
+- Out-of-coverage flag cannot be slashed; `clearFlag` demonstrated after recovery; old deadline cannot slash a new dip.
+- Partial rescue at deeper drop repays capped amount (`95 = min(98, 60+35)`) and is counted as performance, not slash; unused bond/reserve returned on successful rescue.
+- Keeper calls `flagDanger` in demo; crash after expiry is no-fault; post-rescue later dip is no-fault.
+- Pending payment timeout unlocks reserve and bond; unauthorized `activatePolicy` reverts; payment after deadline emits `REFUND`.
+- Oracle max age `15s`; demo updates every `5s`.
+- G2 deadline validated on testnet (`30s` or `90s`); no payment on rescue path.
+- Multi-job P&L ledger shown: 2 no-crash, 1 rescue, 1 rejected, 1 slashed; 4 paid policies = `164 HTS USDC` premiums, `36` data/analysis, real HTS `+128`; MockUSDC `-30` advance and `-55` slash; no blended headline.
+- ENS records resolve live in UI if shipped.
+
+*Footnote: economic `+43` equals real HTS `+128` minus notional MockUSDC risk capital `85`; not a headline.*
+
+## 10) Known risks / honest caveats
+- Mock vault, not Bonzo in v1 (disclose).
+- Demo-controlled oracle in v1; production needs decentralized oracle.
+- Simple/static reputation in v1.
+- x402 on Hedera is main schedule risk — spike first.
+- Token split (mock vault/stake/advance + real HTS payments) must be disclosed; never sum silently.
+- Slash compensation in MockUSDC escrow is a v1 bond model, not production-grade real-money recourse.
+- Mirror Node verifier is trusted in v1; production needs stronger verification.
+- Premium `41 / 700 debt = 5.86%` for 7 days; positive user EV only if crash probability `> 58.6%`. Do not claim `0.7%` of debt unless the whole position and premium both scale, which keeps the same ratio.
+- Tail execution at full cap can be `-3` for one policy; portfolio and reputation economics carry the agent model.
+- `clearFlag` must be automated by keeper/dashboard; otherwise a stale flag can be reused after a later dip.
+- `Pending` payment timeout is a UX race; show countdown and reserve/bond lock state clearly.
+- Guardian-signed quote plus per-guardian pending cap prevents bond-lock griefing; without both, anyone can exhaust a guardian's pending capacity.
+- Payment after the pending deadline cannot activate; v1 emits `REFUND` and relies on manual guardian refund, not onchain enforcement.
+- Partial rescue counts as performance, so the position may remain below target HF after a deeper drop.
+- After one rescue, policy ends and later dips are no-fault by design; user must buy a new policy for continued protection.
+- `p` is a v1 volatility heuristic from free `sigma7d`, not a production barrier model; calibrate before real money.
+- Oracle `maxAge=15s` must be faster than every guardian deadline; demo oracle updates every `5s`.
+- Oracle updater at `5s` is ~17k tx/day; run only during demo window, fund HBAR, and verify relay rate limits in spike.
+- HBAR gas is paid separately and is excluded from the USDC P&L.
+- G2 `30s` deadline may be too tight for Mirror Node lag; use `90s` unless testnet proves otherwise.
+- Basis-point rounding at `1.40`, `1.022`, and `1.10` needs explicit tests; off-by-one can flip eligibility.
+- External payer must be real non-builder and funded with at least `164 HTS USDC` for the 4-policy demo.

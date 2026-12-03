@@ -1,0 +1,25 @@
+{
+  "name": "@sentinel/agent",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@hiero-ledger/sdk": "^2.60.0",
+    "@x402/core": "latest",
+    "@x402/fetch": "latest",
+    "@x402/hedera": "latest",
+    "dotenv": "^16.4.5",
+    "ethers": "^6.13.0",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.3",
+    "@types/node": "^22.7.0"
+  }
+}
