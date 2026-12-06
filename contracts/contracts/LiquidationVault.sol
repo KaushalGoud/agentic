@@ -34,11 +34,15 @@ contract LiquidationVault {
         owner = msg.sender;
     }
 
-    function openPosition(uint256 collateral, uint256 debt) external {
+    function openPosition(uint256 collateral, uint256 debtAmount) external {
         require(!positions[msg.sender].exists, "exists");
         require(mockUsdc.transferFrom(msg.sender, address(this), collateral), "collateral transfer failed");
-        positions[msg.sender] = Position({collateral: collateral, debt: debt, exists: true});
-        emit PositionOpened(msg.sender, collateral, debt);
+        positions[msg.sender] = Position({collateral: collateral, debt: debtAmount, exists: true});
+        emit PositionOpened(msg.sender, collateral, debtAmount);
+    }
+
+    function debt(address user) external view returns (uint256) {
+        return positions[user].debt;
     }
 
     function collateralValue(address user) public view returns (uint256) {

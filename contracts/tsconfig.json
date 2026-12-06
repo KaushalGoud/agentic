@@ -9,5 +9,5 @@
     "resolveJsonModule": true,
     "types": ["node", "mocha"]
   },
-  "include": ["hardhat.config.ts", "test", "scripts"]
+  "include": ["hardhat.config.ts", "test", "scripts", "typechain-types"]
 }

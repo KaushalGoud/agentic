@@ -12,3 +12,4 @@ coverage/
 tmp/
 .next/
 out/
+package-lock.json

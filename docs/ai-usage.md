@@ -13,8 +13,9 @@ Update this file continuously during the hackathon.
 - `sentinel-plan.txt` — iterated with human review.
 - `docs/constants.ts`, `docs/state-machine.md`, `docs/spike.md` — generated from frozen plan.
 - Initial workspace scaffold — generated.
+- Contract/test fixes assisted by agent (GuardianRegistry/LiquidationVault/test wiring).
 
 ## Verification
-- Spike results recorded in `docs/spike.md`.
-- Contracts will be validated by Must/Should/Smoke tests.
+- Spike results recorded in `docs/spike.md` (pending run).
+- Contract Must/Should tests run locally with Hardhat (17 passing, Dec 4 2026).
 - All HashScan/HCS tx links and demo evidence captured before submission.
